@@ -3,14 +3,18 @@
 ============================================================================
 ไฟล์: grid_mapper.py
 คำอธิบาย: คลาส GridMapper สำหรับอ่านข้อมูลจากไฟล์ JSON (สร้างโดย MazeLogger)
-           และวาดภาพแผนที่เขาวงกตฉบับสวยงาม:
-           - ⬜ ช่องตารางสีขาว (Free / Visited Path): ช่องที่หุ่นยนต์เคยเดินผ่าน
+           และวาดภาพแผนที่เขาวงกตฉบับ Line-Wall Grid Map:
+           - ⬜ ช่องตารางสีขาว (Visited Path): ช่องที่หุ่นยนต์เคยเดินผ่าน
            - 🌫️ ช่องตารางสีเทา (Unknown Area): ช่องที่ยังไม่ได้สำรวจ
-           - ➖ เส้นกำแพงสีดำหนา (Line-based Walls): วาดเส้นกำแพงบนขอบช่องตาราง
-           - 🔵 เส้นลากสีฟ้า (Robot Trajectory): เส้นการเคลื่อนที่จริงผ่ากลางช่อง
-           - 🟢 จุดสีเขียว (Start Point): จุดเริ่มต้น (0,0)
-           - ⭐ ดาวสีแดง (Target Point): พิกัดเป้าหมาย
-           - 🟣 จุดสีชมพู (Actual Stop): จุดที่หุ่นยนต์หยุดจริง
+           - ➖ เส้นกำแพงสีดำหนา (Perimeter Walls): ขอบนอกสุดของพื้นที่สำรวจ
+           - 🔵 เส้นลากสีฟ้า (Robot Trajectory): เส้นการเคลื่อนที่ผ่ากลางช่อง
+           - 🟢 จุดสีเขียว (Start Point): จุดเริ่มต้น
+           - 🔴 จุดสีแดง (Stop Point): จุดที่หุ่นยนต์หยุดจริง
+
+แนวคิดหลัก:
+  กำแพง = ขอบของเซลล์ที่ visited ซึ่งอยู่ติดกับเซลล์ที่ไม่ได้ visited
+  (หรือขอบแผนที่) นี่คือวิธีที่ปลอดภัยที่สุดเพราะรับประกัน 100% ว่า
+  เส้นกำแพงจะไม่ทับเส้นทางของหุ่นยนต์
 ภาษาคอมเม้นต์: ภาษาไทย
 ============================================================================
 """
@@ -20,23 +24,26 @@ import numpy as np
 import matplotlib.pyplot as plt
 from maze_logger import MazeLogger
 
+
 class GridMapper:
     """
-    คลาสแปลงข้อมูล JSON Telemetry เป็นภาพแผนที่ Grid Map แบบเส้นกำแพง (Line Wall Grid)
+    คลาสแปลงข้อมูล JSON Telemetry เป็นภาพ Line-Wall Partial Grid Map
     """
-    def __init__(self, cell_size: float = 0.30, map_bounds: tuple = (-0.6, 2.7, -0.6, 2.7)):
+
+    def __init__(self, cell_size: float = 0.30, map_bounds: tuple = None):
         """
-        :param cell_size: ขนาดเซลล์ตาราง (เมตร) เช่น 0.30 m = 30 cm
-        :param map_bounds: ขอบเขตพื้นที่ (min_x, max_x, min_y, max_y)
+        :param cell_size:   ขนาดเซลล์ตาราง (เมตร) เช่น 0.30 m = 30 cm
+        :param map_bounds:  ขอบเขตพื้นที่ (min_x, max_x, min_y, max_y) หรือ None = คำนวณอัตโนมัติ
         """
         self.cell_size = cell_size
-        self.min_x, self.max_x, self.min_y, self.max_y = map_bounds
+        self.map_bounds = map_bounds
 
-        self.cols = int(round((self.max_x - self.min_x) / self.cell_size))
-        self.rows = int(round((self.max_y - self.min_y) / self.cell_size))
+    # ------------------------------------------------------------------
+    # Helper: แปลงพิกัดกายภาพ <-> ดัชนีตาราง
+    # ------------------------------------------------------------------
 
     def pos_to_grid(self, x: float, y: float) -> tuple:
-        """ แปลงพิกัดทางกายภาพ (x, y) เป็นดัชนีตาราง (row, col) """
+        """แปลงพิกัด (x, y) เมตร เป็นดัชนี (row, col) ของตาราง"""
         col = int(math.floor((x - self.min_x) / self.cell_size))
         row = int(math.floor((y - self.min_y) / self.cell_size))
         col = max(0, min(self.cols - 1, col))
@@ -44,148 +51,172 @@ class GridMapper:
         return row, col
 
     def grid_to_center_pos(self, row: int, col: int) -> tuple:
-        """ คืนค่าพิกัดจุดกึ่งกลางของเซลล์ (row, col) """
+        """คืนพิกัดกึ่งกลางของเซลล์ (row, col) ในหน่วยเมตร"""
         cx = self.min_x + (col + 0.5) * self.cell_size
         cy = self.min_y + (row + 0.5) * self.cell_size
         return cx, cy
 
-    def generate_map_from_log(self, json_filepath: str = "maze_log_data.json", save_path: str = "maze_grid_map.png", wall_threshold_cm: float = 25.0):
+    # ------------------------------------------------------------------
+    # ฟังก์ชันหลัก: สร้างแผนที่จากไฟล์ JSON
+    # ------------------------------------------------------------------
+
+    def generate_map_from_log(
+        self,
+        json_filepath: str = "maze_log_data.json",
+        save_path: str = "maze_grid_map.png",
+        wall_threshold_cm: float = 25.0
+    ):
         """
-        อ่านข้อมูลจากไฟล์ JSON และวาดภาพ Line-Wall Partial Grid Map
+        อ่านข้อมูล Telemetry จากไฟล์ JSON แล้ววาด Line-Wall Partial Grid Map
         """
+        # ---------- โหลดข้อมูล ----------
         data = MazeLogger.load_from_json(json_filepath)
         if not data or "trajectory" not in data:
             print("[GridMapper Error] ข้อมูลไฟล์ JSON ไม่ถูกต้อง!")
             return False
 
-        meta = data.get("metadata", {})
-        target_x = meta.get("target_x", 1.5)
-        target_y = meta.get("target_y", 2.0)
         trajectory = data["trajectory"]
-
         if not trajectory:
             print("[GridMapper Error] ไม่มีข้อมูล Trajectory ในไฟล์!")
             return False
 
-        # ชุดข้อมูลเก็บสถานะเซลล์และเส้นกำแพง
-        visited_cells = set()
-        horizontal_walls = set()  # เก็บเซตของ (row, col) ที่มีเส้นกำแพงแนวนอนล่างของเซลล์
-        vertical_walls = set()    # เก็บเซตของ (row, col) ที่มีเส้นกำแพงแนวตั้งซ้ายของเซลล์
+        # ---------- คำนวณขอบเขตแผนที่ ----------
+        all_x = [s["x"] for s in trajectory]
+        all_y = [s["y"] for s in trajectory]
 
-        path_center_coords = []
+        if self.map_bounds:
+            self.min_x, self.max_x, self.min_y, self.max_y = self.map_bounds
+        else:
+            self.min_x = math.floor(min(all_x) / self.cell_size) * self.cell_size - self.cell_size
+            self.max_x = math.ceil(max(all_x) / self.cell_size) * self.cell_size + self.cell_size
+            self.min_y = math.floor(min(all_y) / self.cell_size) * self.cell_size - self.cell_size
+            self.max_y = math.ceil(max(all_y) / self.cell_size) * self.cell_size + self.cell_size
+
+        self.cols = int(round((self.max_x - self.min_x) / self.cell_size))
+        self.rows = int(round((self.max_y - self.min_y) / self.cell_size))
+
+        # ---------- หาเซลล์ที่เดินผ่าน ----------
+        visited_cells = set()
+        cell_sequence = []
 
         for step in trajectory:
-            x, y = step["x"], step["y"]
-            yaw = (step["yaw"] % 360 + 360) % 360  # ปรับให้อยู่ช่วง 0-359 องศา
-            front_tof = step["front_tof"]
-            sharp_left = step["sharp_left"]
-            sharp_right = step["sharp_right"]
-
-            r, c = self.pos_to_grid(x, y)
+            r, c = self.pos_to_grid(step["x"], step["y"])
             visited_cells.add((r, c))
+            if not cell_sequence or cell_sequence[-1] != (r, c):
+                cell_sequence.append((r, c))
 
-            # เก็บคู่พิกัดกึ่งกลางเซลล์สำหรับวาดเส้นทางสีฟ้า
-            cx, cy = self.grid_to_center_pos(r, c)
-            if not path_center_coords or path_center_coords[-1] != (cx, cy):
-                path_center_coords.append((cx, cy))
+        # เพิ่มเซลล์ที่ถูกข้ามเฉียง (interpolation แบบแกนเดียว: row ก่อน แล้ว col)
+        full_sequence = [cell_sequence[0]]
+        for i in range(1, len(cell_sequence)):
+            r1, c1 = full_sequence[-1]
+            r2, c2 = cell_sequence[i]
 
-            # คำนวณทิศทางหลัก (Cardinal Direction: North, East, South, West)
-            # 0 deg = East (+X), 90 deg = North (+Y), 180 deg = West (-X), 270 deg = South (-Y)
-            if 315 <= yaw or yaw < 45:
-                cardinal = "EAST"
-            elif 45 <= yaw < 135:
-                cardinal = "NORTH"
-            elif 135 <= yaw < 225:
-                cardinal = "WEST"
-            else:
-                cardinal = "SOUTH"
+            # เดิน row ก่อน (แนวตั้ง)
+            cr = r1
+            while cr != r2:
+                cr += (1 if r2 > cr else -1)
+                visited_cells.add((cr, c1))
+                if (cr, c1) != full_sequence[-1]:
+                    full_sequence.append((cr, c1))
 
-            # ตรวจสอบกำแพง 3 ด้าน (หน้า, ซ้าย, ขวา)
-            def add_wall(direction):
-                if direction == "NORTH":
-                    horizontal_walls.add((r + 1, c)) # กำแพงแนวนอนบนของเซลล์ (r,c)
-                elif direction == "SOUTH":
-                    horizontal_walls.add((r, c))     # กำแพงแนวนอนล่างของเซลล์ (r,c)
-                elif direction == "EAST":
-                    vertical_walls.add((r, c + 1))   # กำแพงแนวตั้งขวาของเซลล์ (r,c)
-                elif direction == "WEST":
-                    vertical_walls.add((r, c))       # กำแพงแนวตั้งซ้ายของเซลล์ (r,c)
+            # แล้วเดิน col (แนวนอน)
+            cc = c1
+            while cc != c2:
+                cc += (1 if c2 > cc else -1)
+                visited_cells.add((r2, cc))
+                if (r2, cc) != full_sequence[-1]:
+                    full_sequence.append((r2, cc))
 
-            # แปลงทิศทางสัมพัทธ์ (Front, Left, Right) เป็นทิศทางเข็มทิศ
-            dir_map = {
-                "EAST":  {"front": "EAST",  "left": "NORTH", "right": "SOUTH"},
-                "NORTH": {"front": "NORTH", "left": "WEST",  "right": "EAST"},
-                "WEST":  {"front": "WEST",  "left": "SOUTH", "right": "NORTH"},
-                "SOUTH": {"front": "SOUTH", "left": "EAST",  "right": "WEST"},
-            }
+        cell_sequence = full_sequence
 
-            cur_dirs = dir_map[cardinal]
+        # ---------- วาดกำแพง: ขอบของ visited ที่ติดกับ non-visited ----------
+        # เก็บเป็น set ของ segment ที่ต้องวาด
+        # horizontal segment: ('h', row_boundary, col) = เส้นแนวนอนที่ y = min_y + row_boundary * cell_size
+        # vertical segment:   ('v', row, col_boundary) = เส้นแนวตั้งที่ x = min_x + col_boundary * cell_size
+        wall_segments = set()
 
-            if front_tof <= wall_threshold_cm:
-                add_wall(cur_dirs["front"])
-            if sharp_left <= wall_threshold_cm:
-                add_wall(cur_dirs["left"])
-            if sharp_right <= wall_threshold_cm:
-                add_wall(cur_dirs["right"])
+        for (r, c) in visited_cells:
+            # ขอบบน (NORTH): ถ้าเซลล์ด้านบนไม่ได้ visited
+            if (r + 1, c) not in visited_cells:
+                wall_segments.add(('h', r + 1, c))
+            # ขอบล่าง (SOUTH): ถ้าเซลล์ด้านล่างไม่ได้ visited
+            if (r - 1, c) not in visited_cells:
+                wall_segments.add(('h', r, c))
+            # ขอบขวา (EAST): ถ้าเซลล์ด้านขวาไม่ได้ visited
+            if (r, c + 1) not in visited_cells:
+                wall_segments.add(('v', r, c + 1))
+            # ขอบซ้าย (WEST): ถ้าเซลล์ด้านซ้ายไม่ได้ visited
+            if (r, c - 1) not in visited_cells:
+                wall_segments.add(('v', r, c))
 
-        # --- เริ่มต้นการวาดภาพด้วย Matplotlib ---
+        # ---------- วาดภาพ ----------
         fig, ax = plt.subplots(figsize=(8, 8))
 
-        # 1. วาดสีพื้นหลังเซลล์ตาราง (⬜ สีขาว = Visited, 🌫️ สีเทาอ่อน = Unknown)
+        # 1. วาดสีพื้นเซลล์ (⬜ ขาวทั้งหมด, เส้นกริดบางๆ แบ่งช่อง)
         for r in range(self.rows):
             for c in range(self.cols):
                 cell_x = self.min_x + c * self.cell_size
                 cell_y = self.min_y + r * self.cell_size
-
-                if (r, c) in visited_cells:
-                    face_color = '#ffffff' # สีขาว (Free / Visited Path)
-                else:
-                    face_color = '#e0e0e0' # สีเทาอ่อน (Unknown Area)
-
-                rect = plt.Rectangle((cell_x, cell_y), self.cell_size, self.cell_size,
-                                     facecolor=face_color, edgecolor='#cccccc', linewidth=0.5)
+                color = '#ffffff'
+                rect = plt.Rectangle(
+                    (cell_x, cell_y), self.cell_size, self.cell_size,
+                    facecolor=color, edgecolor='#cccccc', linewidth=0.5
+                )
                 ax.add_patch(rect)
 
-        # 2. วาดเส้นกำแพงสีดำหนา (➖ Line-based Walls)
-        for (r, c) in horizontal_walls:
-            if 0 <= r <= self.rows and 0 <= c < self.cols:
-                wx1 = self.min_x + c * self.cell_size
-                wx2 = self.min_x + (c + 1) * self.cell_size
-                wy = self.min_y + r * self.cell_size
-                ax.plot([wx1, wx2], [wy, wy], color='black', linewidth=3.5, solid_capstyle='round', zorder=6)
+        # 2. วาดเส้นกำแพงสีดำหนา (➖ Perimeter Walls)
+        for seg in wall_segments:
+            kind, a, b = seg
 
-        for (r, c) in vertical_walls:
-            if 0 <= r < self.rows and 0 <= c <= self.cols:
-                wx = self.min_x + c * self.cell_size
-                wy1 = self.min_y + r * self.cell_size
-                wy2 = self.min_y + (r + 1) * self.cell_size
-                ax.plot([wx, wx], [wy1, wy2], color='black', linewidth=3.5, solid_capstyle='round', zorder=6)
+            if kind == 'h':
+                rb, c_idx = a, b
+                if 0 <= rb <= self.rows and 0 <= c_idx < self.cols:
+                    wx1 = self.min_x + c_idx * self.cell_size
+                    wx2 = self.min_x + (c_idx + 1) * self.cell_size
+                    wy = self.min_y + rb * self.cell_size
+                    ax.plot([wx1, wx2], [wy, wy],
+                            color='black', linewidth=3.5,
+                            solid_capstyle='butt', zorder=6)
+            else:  # 'v'
+                r_idx, cb = a, b
+                if 0 <= r_idx < self.rows and 0 <= cb <= self.cols:
+                    wx = self.min_x + cb * self.cell_size
+                    wy1 = self.min_y + r_idx * self.cell_size
+                    wy2 = self.min_y + (r_idx + 1) * self.cell_size
+                    ax.plot([wx, wx], [wy1, wy2],
+                            color='black', linewidth=3.5,
+                            solid_capstyle='butt', zorder=6)
 
-        # 3. วาดเส้นทางเคลื่อนที่ของหุ่นยนต์ (🔵 เส้นลากสีฟ้า ผ่ากลางช่องสีขาว)
-        if path_center_coords:
-            px = [p[0] for p in path_center_coords]
-            py = [p[1] for p in path_center_coords]
-            ax.plot(px, py, color='#1e88e5', linewidth=2.5, linestyle='-', label='Robot Trajectory', zorder=7)
+        # 3. วาดเส้นทางเคลื่อนที่ตรงผ่ากลางเซลล์ (🔵 Robot Trajectory)
+        if cell_sequence:
+            path_xy = [self.grid_to_center_pos(r, c) for (r, c) in cell_sequence]
+            px = [p[0] for p in path_xy]
+            py = [p[1] for p in path_xy]
+            ax.plot(px, py,
+                    color='#1e88e5', linewidth=2.0, linestyle='-',
+                    label='Robot Trajectory', zorder=7)
 
-        # 4. วาดจุดสัญลักษณ์ต่างๆ
-        start_x, start_y = trajectory[0]["x"], trajectory[0]["y"]
-        stop_x, stop_y = trajectory[-1]["x"], trajectory[-1]["y"]
+        # 4. วาดจุดเริ่มต้น (🟢 Start) และจุดจบ (🔴 Stop) — ใช้พิกัดจริง snap กลางเซลล์
+        if cell_sequence:
+            s_cx, s_cy = self.grid_to_center_pos(*cell_sequence[0])
+            e_cx, e_cy = self.grid_to_center_pos(*cell_sequence[-1])
 
-        # 🟢 จุดสีเขียว (Start Point)
-        ax.plot(start_x, start_y, 'go', markersize=12, label='Start Point (0,0)', zorder=8)
+            ax.plot(s_cx, s_cy, 'o',
+                    color='#43a047', markersize=13,
+                    markeredgecolor='white', markeredgewidth=1.5,
+                    label='Start Point', zorder=9)
 
-        # ⭐ ดาวสีแดง (Target Point)
-        ax.plot(target_x, target_y, 'r*', markersize=16, label=f'Target ({target_x:.2f}, {target_y:.2f})', zorder=8)
+            ax.plot(e_cx, e_cy, 'o',
+                    color='#e53935', markersize=13,
+                    markeredgecolor='white', markeredgewidth=1.5,
+                    label='Stop Point', zorder=9)
 
-        # 🟣 จุดสีชมพู (Actual Stop)
-        ax.plot(stop_x, stop_y, 'mo', markersize=9, label=f'Actual Stop ({stop_x:.2f}, {stop_y:.2f})', zorder=8)
-
-        # ตกแต่งกราฟ
+        # ---------- ตกแต่งกราฟ ----------
         ax.set_xlim(self.min_x, self.max_x)
         ax.set_ylim(self.min_y, self.max_y)
-        ax.set_xticks(np.arange(self.min_x, self.max_x + 0.01, self.cell_size))
-        ax.set_yticks(np.arange(self.min_y, self.max_y + 0.01, self.cell_size))
-        ax.grid(True, color='#bbbbbb', linestyle=':', linewidth=0.8)
+        ax.set_xticks(np.arange(self.min_x, self.max_x + 0.001, self.cell_size))
+        ax.set_yticks(np.arange(self.min_y, self.max_y + 0.001, self.cell_size))
+        ax.grid(True, color='#bbbbbb', linestyle=':', linewidth=0.8, zorder=0)
 
         ax.set_title("RoboMaster EP - Line Wall Grid Map", fontsize=14, fontweight='bold')
         ax.set_xlabel("Position X (meters)", fontsize=12)
