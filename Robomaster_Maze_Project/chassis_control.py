@@ -112,8 +112,8 @@ class RobotController:
             error = 0.0
             self._integral = 0.0
 
-        # เพิ่ม Deadband: ถ้าระยะคลาดเคลื่อนไม่เกิน 3 cm ถือว่าหุ่นอยู่ตรงกลางแล้ว ไม่ต้องขยับแกว่งซ้ายขวา
-        if abs(error) < 3.0:
+        # เพิ่ม Deadband: ถ้าระยะคลาดเคลื่อนไม่เกิน 4 cm ถือว่าหุ่นอยู่ตรงกลางแล้ว ไม่ต้องขยับแกว่งซ้ายขวา
+        if abs(error) < 4.0:
             error = 0.0
 
         # คำนวณ P, I, D Components (ปรับลด kp ลงในโค้ดคำนวณเลยเพื่อให้แก้ศูนย์นิ่มนวลขึ้น)
@@ -132,9 +132,8 @@ class RobotController:
         # รวมผลลัพธ์ Vy (ความเร็วสไลด์ซ้าย-ขวา)
         vy = p_term + i_term + d_term
 
-        # จำกัดความเร็วสไลด์ให้อยู่ในช่วงที่พอดี (-0.15 ถึง +0.15 m/s)
-        # ถ้าตั้งน้อยไป (0.08) หุ่นจะสู้แรงไถลธรรมชาติไม่ได้ ทำให้เป๋เข้ากำแพง
-        vy = max(-0.15, min(0.15, vy))
+        # จำกัดความเร็วสไลด์ให้อยู่ในช่วงนุ่มนวล (-0.08 ถึง +0.08 m/s) ป้องกันการไถลปัดชนกำแพง
+        vy = max(-0.08, min(0.08, vy))
         return vy
 
     # ------------------------------------------------------------------------
@@ -161,25 +160,25 @@ class RobotController:
         self._chassis.move(x=0.0, y=distance, z=0, xy_speed=speed).wait_for_completed()
 
     def turn_right_90(self):
-        """ หมุนตัวไปทางขวา 90 องศา """
+        """ หมุนตัวไปทางขวา 90 องศา อย่างแม่นยำและนุ่มนวล """
         self._chassis.drive_speed(x=0, y=0, z=0)
-        # ถอยหลังนิดนึงเพื่อไม่ให้หน้ารถขูดกำแพงตอนหมุน
-        self._chassis.move(x=-0.10, y=0, z=0, xy_speed=0.5).wait_for_completed()
-        self._chassis.move(x=0, y=0, z=-90, z_speed=100).wait_for_completed()
+        time.sleep(0.1)
+        self._chassis.move(x=0, y=0, z=-90, z_speed=45).wait_for_completed()
+        time.sleep(0.1)
 
     def turn_left_90(self):
-        """ หมุนตัวไปทางซ้าย 90 องศา """
+        """ หมุนตัวไปทางซ้าย 90 องศา อย่างแม่นยำและนุ่มนวล """
         self._chassis.drive_speed(x=0, y=0, z=0)
-        # ถอยหลังนิดนึงเพื่อไม่ให้หน้ารถขูดกำแพงตอนหมุน
-        self._chassis.move(x=-0.10, y=0, z=0, xy_speed=0.5).wait_for_completed()
-        self._chassis.move(x=0, y=0, z=90, z_speed=100).wait_for_completed()
+        time.sleep(0.1)
+        self._chassis.move(x=0, y=0, z=90, z_speed=45).wait_for_completed()
+        time.sleep(0.1)
 
     def turn_180(self):
-        """ หมุนกลับลำ 180 องศา """
+        """ หมุนกลับลำ 180 องศา อย่างแม่นยำ """
         self._chassis.drive_speed(x=0, y=0, z=0)
-        # ถอยหลังนิดนึงเผื่อหน้ารถชนกำแพงอยู่ ล้อจะได้ไม่ติด
-        self._chassis.move(x=-0.15, y=0, z=0, xy_speed=0.5).wait_for_completed()
-        self._chassis.move(x=0, y=0, z=180, z_speed=100).wait_for_completed()
+        time.sleep(0.1)
+        self._chassis.move(x=0, y=0, z=180, z_speed=45).wait_for_completed()
+        time.sleep(0.1)
 
     def stop(self):
         """ หยุดการเคลื่อนที่ทั้งหมด """

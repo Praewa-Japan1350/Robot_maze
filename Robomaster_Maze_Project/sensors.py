@@ -82,7 +82,7 @@ class SensorHub:
         voltage = (adc_val / 1023.0) * 3.3
 
         # ถ้าแรงดันต่ำมาก แสดงว่าไม่มีกำแพงอยู่ในระยะตรวจจับ ให้คืนค่าระยะสูงสุด (35 cm)
-        if voltage < 0.35:
+        if voltage < 0.55:
             return 35.0
 
         try:

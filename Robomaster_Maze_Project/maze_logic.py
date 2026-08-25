@@ -33,9 +33,13 @@ class MazeSolver:
         self.state = self.STATE_IDLE
 
         # เกณฑ์ระยะทางสำหรับเซนเซอร์
-        self.WALL_THRESHOLD_CM = 25.0  # ระยะที่ถือว่ามีกำแพงอยู่ข้างๆ
-        self.FRONT_LIMIT_CM = 25.0     # ระยะเบรกกำแพงด้านหน้า (cm) (เพิ่มระยะเบรกให้ไกลขึ้น)
+        self.WALL_THRESHOLD_CM = 25.0  # ระยะทางที่ถือว่ามีช่องทางเปิดข้างๆ (> 25 cm ถือเป็นทางเปิดจริง)
+        self.FRONT_LIMIT_CM = 20.0     # ระยะเบรกกำแพงด้านหน้า (cm) (เพิ่มระยะเบรกให้ไกลขึ้น)
         self.MOVE_SPEED = 0.20         # ความเร็วเดินหน้า (ลดลงเพื่อไม่ให้ชนก่อนเซนเซอร์อ่านทัน)
+
+        # ระบบจดจำประวัติเส้นทางที่เคยเดินผ่านแล้ว (Visited Grid Cells Memory)
+        self.visited_cells = set()
+        self.CELL_SIZE = 0.60  # ขนาดช่องกริดเขาวงกต (60 cm)
 
     def is_target_reached(self, current_x: float, current_y: float, front_tof: float) -> bool:
         """
@@ -76,8 +80,10 @@ class MazeSolver:
         # [Debug] พิมพ์ค่าเซนเซอร์ทุกตัวออกมาดูแบบ Real-time
         print(f"[Sensors Debug] หน้า(ToF)={front_tof:.1f}cm | ขวา(Sharp)={sharp_right:.1f}cm | ซ้าย(Sharp)={sharp_left:.1f}cm | ท้ายขวา(IR)={rear_ir_r} | ท้ายซ้าย(IR)={rear_ir_l}")
 
-        # อ่านพิกัดปัจจุบันจาก Odometry
+        # อ่านพิกัดปัจจุบันจาก Odometry และบันทึกพิกัดช่องกริดในประวัติการเดินทาง
         curr_x, curr_y = robot_controller.get_current_position()
+        curr_cell = (round(curr_x / self.CELL_SIZE), round(curr_y / self.CELL_SIZE))
+        self.visited_cells.add(curr_cell)
 
         # 1. ตรวจสอบเงื่อนไขการถึงจุดเป้าหมาย
         if self.is_target_reached(curr_x, curr_y, front_tof):
@@ -92,70 +98,51 @@ class MazeSolver:
         # ตรรกะตัดสินใจเดินเขาวงกตด้วยกฎมือขวา (Right-Hand Rule)
         # --------------------------------------------------------------------
         
-        # 1. เช็คด้านขวา ถ้าขวาว่างให้เลี้ยวขวา (กรณีที่เซนเซอร์มองเห็นทางแยกทันที)
+        # 1. เช็คด้านขวาเป็นอันดับแรก (ตามกฎมือขวา Right-Hand Rule)
         if sharp_right > self.WALL_THRESHOLD_CM:
-            print("[MazeSolver] พบทางแยกขวาเปิดจากเซนเซอร์ด้านข้าง -> เลี้ยวขวา")
-            robot_controller.stop()
-            robot_controller.turn_right_90()
-            robot_controller.move_forward_distance(0.2)
-            
-        # 2. ถ้าข้างหน้าว่าง ให้ตรงไปโดยใช้ PID เลี้ยงตัวให้อยู่กึ่งกลางกำแพง
+            # ถ้าส่วนท้ายพ้นมุมกำแพงแล้ว (rear_ir_r == 0) หรือทางข้างหน้าเริ่มใกล้ตัน (front_tof <= FRONT_LIMIT_CM)
+            if rear_ir_r == 0 or front_tof <= self.FRONT_LIMIT_CM:
+                print(f"[MazeSolver] พบทางแยกขวาเปิด (Sharp={sharp_right:.1f}cm) -> ขยับเข้ากึ่งกลางและเลี้ยวขวา 90 องศา")
+                robot_controller.stop()
+                # ขยับเดินหน้าอีก 15 cm ให้จุดหมุนอยู่กึ่งกลางทางแยก
+                robot_controller._chassis.move(x=0.15, y=0, z=0, xy_speed=0.2).wait_for_completed()
+                robot_controller.turn_right_90()
+                robot_controller._chassis.move(x=0.20, y=0, z=0, xy_speed=0.2).wait_for_completed()
+            else:
+                # หน้ารถเจอทางเปิดขวา แต่ท้ายรถยังไม่พ้นมุมกำแพง และทางข้างหน้ายังว่าง -> ขยับเดินหน้าผ่านมุมกำแพงก่อน
+                print(f"[MazeSolver] พบทางแยกขวาเปิด แต่รอส่วนท้ายพ้นมุมกำแพง (rear_ir_r={rear_ir_r}) -> เดินหน้าต่อ")
+                robot_controller.move_forward_with_pid(self.MOVE_SPEED, sharp_left, sharp_right)
+
+        # 2. ถ้าทางขวาปิด (มีกำแพงขวา) แต่ข้างหน้าว่าง -> เดินตรงไปข้างหน้าโดยใช้ PID
         elif front_tof > self.FRONT_LIMIT_CM:
             robot_controller.move_forward_with_pid(self.MOVE_SPEED, sharp_left, sharp_right)
             
-        # 3. ถ้าข้างหน้าตัน! (เจอหลุมพรางรถยาว) หุ่นจะหยุดและ "หมุนสแกน 35 องศา" หาทางเลี้ยวเอง
+        # 3. ถ้าข้างหน้าตัน! (front_tof <= FRONT_LIMIT_CM) -> สั่งหมุนตัวหันขวา 90 องศาเพื่อมองเช็คทางขวาก่อนเสมอ
         else:
-            print(f"[MazeSolver] ทางข้างหน้าตัน (ToF = {front_tof:.1f}cm)! เริ่มสแกนแบบเร็ว (35 องศา)...")
+            print(f"[MazeSolver] ทางข้างหน้าตัน (ToF = {front_tof:.1f}cm)! สั่งหมุนหันขวา 90 องศาเพื่อเช็คทางขวาก่อนเป็นอันดับแรก...")
             robot_controller.stop()
             
-            # --- Fast Scan ขวา 35 องศา ---
-            print(" -> หันขวา 35 องศา เพื่อเช็คทาง...")
-            robot_controller._chassis.move(x=0, y=0, z=-35, z_speed=60).wait_for_completed()
+            # 1. หมุนตัวไปทางขวา 90 องศาเพื่อมองเช็คทางขวาด้วยเซนเซอร์ ToF หน้า
+            robot_controller.turn_right_90()
             time.sleep(0.3)
             sensors.update_sensors()
-            if sensors.get_front_tof() > self.FRONT_LIMIT_CM:
-                print(" -> ทางขวาโล่ง! หันให้ครบ 90 องศาแล้วไปต่อ")
-                robot_controller._chassis.move(x=0, y=0, z=-55, z_speed=60).wait_for_completed()
-                return self.STATE_NAVIGATING
-                
-            # --- Fast Scan ซ้าย 35 องศา (กวาดหน้ากลับไปทางซ้าย 70 องศา) ---
-            print(" -> ขวาตัน! กวาดหน้าไปทางซ้าย 70 องศา เพื่อเช็คฝั่งซ้าย...")
-            robot_controller._chassis.move(x=0, y=0, z=70, z_speed=60).wait_for_completed()
-            time.sleep(0.3)
-            sensors.update_sensors()
-            if sensors.get_front_tof() > self.FRONT_LIMIT_CM:
-                print(" -> ทางซ้ายโล่ง! หันให้ครบ 90 องศาแล้วไปต่อ")
-                robot_controller._chassis.move(x=0, y=0, z=55, z_speed=60).wait_for_completed()
-                return self.STATE_NAVIGATING
-                
-            # --- สเตป 3: ทางตันทุกด้าน (Dead End) ---
-            # ปัจจุบันหันไปทางซ้ายอยู่ 35 องศา ต้องหันซ้ายเพิ่มอีก 145 องศาให้ครบ 180 (กลับหลังหัน)
-            print(" -> ซ้ายก็ตัน! เป็นทางตัน (Dead End) กลับหลังหันทันที!")
-            robot_controller._chassis.move(x=0, y=0, z=145, z_speed=80).wait_for_completed()
+            right_path_tof = sensors.get_front_tof()
             
-            # --- สเตป 4: เดินกลับไปที่ทางแยกและสแกน 35 องศา ---
-            print(" -> กำลังเดินย้อนกลับไปที่ทางแยก (ระยะ 60 cm)...")
-            robot_controller._chassis.move(x=0.60, y=0, z=0, xy_speed=0.25).wait_for_completed()
-            
-            print(" -> ถึงทางแยกแล้ว! หันซ้าย 35 องศาเพื่อเช็คทาง...")
-            robot_controller._chassis.move(x=0, y=0, z=35, z_speed=60).wait_for_completed()
-            time.sleep(0.3)
-            sensors.update_sensors()
-            if sensors.get_front_tof() > self.FRONT_LIMIT_CM:
-                print(" -> เจอทางเลี้ยวซ้าย! หันเพิ่มให้ครบ 90 องศาแล้วเดินต่อ")
-                robot_controller._chassis.move(x=0, y=0, z=55, z_speed=60).wait_for_completed()
-                return self.STATE_NAVIGATING
+            if right_path_tof > self.FRONT_LIMIT_CM:
+                print(f" -> ทางขวาเปิดว่าง! (ToF = {right_path_tof:.1f}cm) เดินตรงเข้าทางขวาต่อ")
+                robot_controller._chassis.move(x=0.20, y=0, z=0, xy_speed=0.2).wait_for_completed()
+            else:
+                print(f" -> ทางขวาตัน (ToF = {right_path_tof:.1f}cm)! หมุนไปทางซ้าย (180 องศา) เพื่อเช็คทางซ้าย...")
+                robot_controller.turn_left_90()
+                robot_controller.turn_left_90()
+                time.sleep(0.3)
+                sensors.update_sensors()
+                left_path_tof = sensors.get_front_tof()
                 
-            print(" -> ซ้ายตัน! กวาดหน้าไปขวา 70 องศาเพื่อเช็คทางขวา...")
-            robot_controller._chassis.move(x=0, y=0, z=-70, z_speed=60).wait_for_completed()
-            time.sleep(0.3)
-            sensors.update_sensors()
-            if sensors.get_front_tof() > self.FRONT_LIMIT_CM:
-                print(" -> เจอทางเลี้ยวขวา! หันเพิ่มให้ครบ 90 องศาแล้วเดินต่อ")
-                robot_controller._chassis.move(x=0, y=0, z=-55, z_speed=60).wait_for_completed()
-                return self.STATE_NAVIGATING
-                
-            print(" -> ไม่มีทางแยกซ้าย/ขวา หันกลับมาตรงๆ เพื่อเดินย้อนต่อไป")
-            robot_controller._chassis.move(x=0, y=0, z=35, z_speed=60).wait_for_completed()
+                if left_path_tof > self.FRONT_LIMIT_CM:
+                    print(f" -> ทางซ้ายเปิดว่าง! (ToF = {left_path_tof:.1f}cm) เดินตรงเข้าทางซ้ายต่อ")
+                else:
+                    print(f" -> ทางซ้ายก็ตัน (ToF = {left_path_tof:.1f}cm)! หมุนซ้ายอีก 90 องศาเพื่อกลับทางเดิม")
+                    robot_controller.turn_left_90()
             
         return self.STATE_NAVIGATING
