@@ -36,10 +36,10 @@ class RobotController:
         self.kp = kp
         self.ki = ki
         self.kd = kd
+        self._target_gap = 15.0  # ระยะเป้าหมายจากกำแพงแต่ละฝั่ง – เพิ่มระยะเพื่อให้หุ่นอยู่ห่างจากกำแพงมากขึ้น
         self._last_error = 0.0
         self._integral = 0.0
         self._last_time = time.time()
-        self._target_gap = 15.0  # ระยะเป้าหมายจากกำแพงแต่ละฝั่ง (เพิ่มเป็น 15cm ไม่ให้ชิดซ้าย/ขวาเกินไป)
 
         # ข้อมูลการติดตามเส้นทาง (Odometry Trajectory Tracking)
         self._trajectory_lock = threading.Lock()
@@ -119,15 +119,15 @@ class RobotController:
             error = 0.0
             self._integral = 0.0
 
-        # เพิ่ม Deadband: ถ้าระยะคลาดเคลื่อนไม่เกิน 4 cm ถือว่าหุ่นอยู่ตรงกลางแล้ว ไม่ต้องขยับแกว่งซ้ายขวา
-        if abs(error) < 4.0:
+        # ลด Deadband ให้ละเอียดขึ้น – แก้ไขตำแหน่งเมื่อคลาดเคลื่อนเกิน 2 cm
+        if abs(error) < 2.0:
             error = 0.0
 
-        # คำนวณ P, I, D Components (ปรับลด kp ลงในโค้ดคำนวณเลยเพื่อให้แก้ศูนย์นิ่มนวลขึ้น)
-        p_term = (self.kp * 0.25) * error  # ลดความไว (kp) ลง 4 เท่า ป้องกันอาการส่ายเป็นงู
+        # คำนวณ P, I, D Components – ใช้ kp ที่สเกลเป็น 0.5 เพื่อให้ตอบสนองเร็วขึ้นแต่ยังคงนุ่มนวล
+        p_term = (self.kp * 0.5) * error
         self._integral += error * dt
-        # Clamp integral เพื่อป้องกัน Integral Windup
-        self._integral = max(-5.0, min(5.0, self._integral))
+        # Clamp integral เพื่อป้องกัน Integral Windup (ขยายขอบเขตเพื่อให้แก้ความเบี่ยงเบนต่อเนื่องได้)
+        self._integral = max(-8.0, min(8.0, self._integral))
         i_term = self.ki * self._integral
 
         derivative = (error - self._last_error) / dt
@@ -139,8 +139,8 @@ class RobotController:
         # รวมผลลัพธ์ Vy (ความเร็วสไลด์ซ้าย-ขวา)
         vy = p_term + i_term + d_term
 
-        # จำกัดความเร็วสไลด์ให้อยู่ในช่วงนุ่มนวล (-0.08 ถึง +0.08 m/s) ป้องกันการไถลปัดชนกำแพง
-        vy = max(-0.08, min(0.08, vy))
+        # จำกัดความเร็วสไลด์ให้สามารถแก้ตำแหน่งได้เร็วพอ (-0.12 ถึง +0.12 m/s) แต่ยังคงปลอดภัย
+        vy = max(-0.12, min(0.12, vy))
         return vy
 
     # ------------------------------------------------------------------------
