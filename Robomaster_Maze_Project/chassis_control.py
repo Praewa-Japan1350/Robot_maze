@@ -45,6 +45,7 @@ class RobotController:
         self._trajectory_lock = threading.Lock()
         self._path_x = [0.0]
         self._path_y = [0.0]
+        self.current_yaw = 0.0  # ทิศทางมุมองศาปัจจุบันของหุ่นยนต์ (0 = ขวา, 90 = บน, 180 = ซ้าย, 270 = ล่าง)
 
     def start_position_subscription(self, freq: int = 5):
         """ เริ่มต้นการสมัครรับข้อมูล Odometry (พิกัด x, y) จากหุ่นยนต์ """
@@ -166,6 +167,7 @@ class RobotController:
         # ถอยหลังนิดนึงเพื่อไม่ให้หน้ารถขูดกำแพงตอนหมุน
         self._chassis.move(x=-0.10, y=0, z=0, xy_speed=0.5).wait_for_completed()
         self._chassis.move(x=0, y=0, z=-90, z_speed=100).wait_for_completed()
+        self.current_yaw = (self.current_yaw - 90.0) % 360.0
 
     def turn_left_90(self):
         """ หมุนตัวไปทางซ้าย 90 องศา """
@@ -173,6 +175,7 @@ class RobotController:
         # ถอยหลังนิดนึงเพื่อไม่ให้หน้ารถขูดกำแพงตอนหมุน
         self._chassis.move(x=-0.10, y=0, z=0, xy_speed=0.5).wait_for_completed()
         self._chassis.move(x=0, y=0, z=90, z_speed=100).wait_for_completed()
+        self.current_yaw = (self.current_yaw + 90.0) % 360.0
 
     def turn_180(self):
         """ หมุนกลับลำ 180 องศา """
@@ -180,6 +183,11 @@ class RobotController:
         # ถอยหลังนิดนึงเผื่อหน้ารถชนกำแพงอยู่ ล้อจะได้ไม่ติด
         self._chassis.move(x=-0.15, y=0, z=0, xy_speed=0.5).wait_for_completed()
         self._chassis.move(x=0, y=0, z=180, z_speed=100).wait_for_completed()
+        self.current_yaw = (self.current_yaw + 180.0) % 360.0
+
+    def get_current_yaw(self) -> float:
+        """ คืนค่ามุมองศาปัจจุบันของหุ่นยนต์ (0, 90, 180, 270) """
+        return self.current_yaw
 
     def stop(self):
         """ หยุดการเคลื่อนที่ทั้งหมด """
