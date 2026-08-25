@@ -27,6 +27,8 @@ from sensors import SensorHub
 from chassis_control import RobotController
 from maze_logic import MazeSolver
 from map_plotter import plot_maze_trajectory
+from maze_logger import MazeLogger
+from grid_mapper import GridMapper
 
 def main():
     print("==========================================================")
@@ -54,6 +56,7 @@ def main():
     sensor_hub = SensorHub(ep_robot)
     robot_controller = RobotController(ep_robot)
     maze_solver = MazeSolver(target_x, target_y)
+    maze_logger = MazeLogger(target_x, target_y)
 
     try:
         # ปิดวิดีโอสตรีมตามกฎเกณฑ์ (เพื่อประหยัด Bandwidth ของระบบ)
@@ -73,6 +76,16 @@ def main():
         while time.time() - start_time < max_duration_sec:
             # --- ประมวลผลตรรกะเขาวงกตและอัปเดตเซนเซอร์ ---
             status = maze_solver.update(sensor_hub, robot_controller)
+
+            # --- สเตป 1: บันทึกข้อมูล Telemetry ลง Logger ---
+            curr_x, curr_y = robot_controller.get_current_position()
+            yaw = robot_controller.get_current_yaw()
+            maze_logger.log_step(
+                curr_x, curr_y, yaw,
+                sensor_hub.get_front_tof(),
+                sensor_hub.get_sharp_left(),
+                sensor_hub.get_sharp_right()
+            )
 
             # เช็คว่าถึงเป้าหมายหรือยัง
             if status == MazeSolver.STATE_TARGET_REACHED:
@@ -100,6 +113,14 @@ def main():
         # ดึงข้อมูลการเดินทางและสร้างภาพแผนที่ 2D Trajectory
         trajectory = robot_controller.get_trajectory()
         plot_maze_trajectory(trajectory, target_x, target_y, save_path="maze_result_map.png")
+
+        # --- บันทึกข้อมูลลงไฟล์ JSON ---
+        log_json_path = "maze_log_data.json"
+        maze_logger.save_to_json(log_json_path)
+
+        # --- สเตป 2: อ่านไฟล์ JSON แล้ววาดแผนที่ Line-Wall Grid Map ---
+        grid_mapper = GridMapper(cell_size=0.30)
+        grid_mapper.generate_map_from_log(log_json_path, save_path="maze_line_wall_grid_map.png")
 
         # ปิดการเชื่อมต่อหุ่นยนต์
         ep_robot.close()

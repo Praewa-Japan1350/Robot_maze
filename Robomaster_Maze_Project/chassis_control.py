@@ -45,6 +45,7 @@ class RobotController:
         self._trajectory_lock = threading.Lock()
         self._path_x = [0.0]
         self._path_y = [0.0]
+        self._current_yaw = 0.0
 
     def start_position_subscription(self, freq: int = 5):
         """ เริ่มต้นการสมัครรับข้อมูล Odometry (พิกัด x, y) จากหุ่นยนต์ """
@@ -64,10 +65,11 @@ class RobotController:
 
     def _position_callback(self, position_info):
         """ Callback เมื่อหุ่นยนต์ส่งพิกัดตำแหน่งกลับมา """
-        x, y, _ = position_info
+        x, y, yaw = position_info
         with self._trajectory_lock:
             self._path_x.append(x)
             self._path_y.append(y)
+            self._current_yaw = yaw
 
     def get_trajectory(self):
         """ คืนค่าอาเรย์คู่พิกัด [(x0, y0), (x1, y1), ...] ที่บันทึกไว้ """
@@ -78,6 +80,11 @@ class RobotController:
         """ คืนค่าพิกัดปัจจุบัน (x, y) """
         with self._trajectory_lock:
             return self._path_x[-1], self._path_y[-1]
+
+    def get_current_yaw(self) -> float:
+        """ คืนค่าทิศทาง Yaw ปัจจุบัน (องศา) """
+        with self._trajectory_lock:
+            return self._current_yaw
 
     # ------------------------------------------------------------------------
     # ระบบคำนวณ PID Controller สำหรับประคองหุ่นยนต์ให้อยู่กึ่งกลางกำแพง
